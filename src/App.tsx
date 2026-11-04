@@ -1,6 +1,14 @@
 import { useEffect, useState, useCallback } from 'react';
 import { Shield, Terminal, FileCode2, BookOpen, Play, Loader2 } from 'lucide-react';
 import type { RepoStatusPayload } from './types/repo';
+import { parseLinksTxt } from './utils/voeRules';
+import {
+  fetchGitHubRepoState,
+  commitLinksTxtToGitHub,
+  triggerGitHubActionsWorkflow,
+  applyBulkLinksMutation,
+  DEFAULT_GITHUB_REPO,
+} from './utils/githubRepoClient';
 import { LinksManagerView } from './components/LinksManagerView';
 import { DecoyAndAuditView } from './components/DecoyAndAuditView';
 import { RepoFilesView } from './components/RepoFilesView';
@@ -11,6 +19,7 @@ type ActiveTab = 'links' | 'audit' | 'files' | 'guide';
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('links');
   const [repoState, setRepoState] = useState<RepoStatusPayload | null>(null);
+  const [isGitHubPagesMode, setIsGitHubPagesMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pendingUrlInput, setPendingUrlInput] = useState('');
@@ -18,16 +27,28 @@ export default function App() {
   const fetchRepoStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/repo/status');
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data: RepoStatusPayload = await res.json();
+        setRepoState(data);
+        setIsGitHubPagesMode(false);
+        setError(null);
+        setLoading(false);
+        return;
       }
-      const data: RepoStatusPayload = await res.json();
-      setRepoState(data);
-      setError(null);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
+      throw new Error('Static host detected; switching to GitHub Pages mode');
+    } catch {
+      // Fallback to GitHub Pages Live Mode (reads directly from SANteam-55/Voe-link-arise)
+      try {
+        const ghState = await fetchGitHubRepoState();
+        setRepoState(ghState);
+        setIsGitHubPagesMode(true);
+        setError(null);
+      } catch (ghErr) {
+        setError(String(ghErr));
+      } finally {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -35,18 +56,51 @@ export default function App() {
     fetchRepoStatus();
   }, [fetchRepoStatus]);
 
-  // Poll every 1.5s while the real 40-second Chromium runner is active
+  // Poll every 1.5s while the real 50-second Chromium runner is active
   const isRunningReal = Boolean(repoState?.liveRun?.isRunning);
 
   useEffect(() => {
-    if (!isRunningReal) return;
+    if (!isRunningReal || isGitHubPagesMode) return;
     const timer = setInterval(() => {
       fetchRepoStatus();
     }, 1500);
     return () => clearInterval(timer);
-  }, [isRunningReal, fetchRepoStatus]);
+  }, [isRunningReal, isGitHubPagesMode, fetchRepoStatus]);
+
+  const applyGitHubPagesLocalUpdate = async (nextLinksContent: string) => {
+    await commitLinksTxtToGitHub(nextLinksContent);
+    setRepoState((prev) => {
+      if (!prev) return prev;
+      const nextFiles = prev.files.map((f) =>
+        f.id === 'links'
+          ? {
+              ...f,
+              exists: true,
+              content: nextLinksContent,
+              lineCount: nextLinksContent.split(/\r?\n/).length,
+              byteSize: new Blob([nextLinksContent]).size,
+            }
+          : f
+      );
+      return {
+        ...prev,
+        files: nextFiles,
+        parsedLinks: parseLinksTxt(nextLinksContent),
+      };
+    });
+  };
 
   const handleAddLink = async (url: string): Promise<{ ok: boolean; error?: string }> => {
+    if (isGitHubPagesMode && repoState) {
+      const currentContent = repoState.files.find((f) => f.id === 'links')?.content || '';
+      const mut = applyBulkLinksMutation(currentContent, { addUrl: url });
+      if (!mut.ok) {
+        return { ok: false, error: mut.error };
+      }
+      await applyGitHubPagesLocalUpdate(mut.nextContent);
+      return { ok: true };
+    }
+
     try {
       const res = await fetch('/api/repo/links', {
         method: 'POST',
@@ -55,7 +109,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        return { ok: false, error: data.error || 'Failed to add link' };
+        return { ok: false, error: data.error || 'Failed to add link(s)' };
       }
       setRepoState(data);
       return { ok: true };
@@ -65,6 +119,15 @@ export default function App() {
   };
 
   const handleRemoveLink = async (normalizedUrl: string) => {
+    if (isGitHubPagesMode && repoState) {
+      const currentContent = repoState.files.find((f) => f.id === 'links')?.content || '';
+      const mut = applyBulkLinksMutation(currentContent, { removeNormalizedUrl: normalizedUrl });
+      if (mut.ok) {
+        await applyGitHubPagesLocalUpdate(mut.nextContent);
+      }
+      return;
+    }
+
     const res = await fetch('/api/repo/links', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -79,6 +142,11 @@ export default function App() {
   const handleSaveRawLinks = async (
     rawContent: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    if (isGitHubPagesMode) {
+      await applyGitHubPagesLocalUpdate(rawContent);
+      return { ok: true };
+    }
+
     try {
       const res = await fetch('/api/repo/links', {
         method: 'POST',
@@ -100,6 +168,27 @@ export default function App() {
     pendingUrl?: string,
     proxyUrl?: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    if (isGitHubPagesMode && repoState) {
+      if (pendingUrl && pendingUrl.trim()) {
+        const currentContent = repoState.files.find((f) => f.id === 'links')?.content || '';
+        const mut = applyBulkLinksMutation(currentContent, { addUrl: pendingUrl });
+        if (!mut.ok) {
+          return { ok: false, error: mut.error };
+        }
+        await applyGitHubPagesLocalUpdate(mut.nextContent);
+      }
+      const ghTrigger = await triggerGitHubActionsWorkflow();
+      setPendingUrlInput('');
+      setActiveTab('audit');
+      if (!ghTrigger.ok) {
+        return {
+          ok: false,
+          error: `GitHub Pages Mode: Bulk links saved! GitHub Actions par 50s bot chalane ke liye GitHub Token dalein ya https://github.com/${DEFAULT_GITHUB_REPO}/actions par jakar "Run workflow" dabayein.`,
+        };
+      }
+      return { ok: true };
+    }
+
     try {
       const res = await fetch('/api/repo/start-real-run', {
         method: 'POST',
@@ -158,7 +247,7 @@ export default function App() {
                 : ''
             }`}
           >
-            Links Input (links.txt)
+            Bulk Links Input (links.txt)
           </button>
           <button
             type="button"
@@ -191,7 +280,7 @@ export default function App() {
                 : ''
             }`}
           >
-            Control Guide (Hinglish)
+            Control Guide &amp; GitHub URL
           </button>
         </nav>
 
@@ -212,13 +301,13 @@ export default function App() {
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>
-                  Running ({repoState?.liveRun.elapsedSeconds || 0}s / {repoState?.liveRun.targetSeconds || 50}s)...
+                  Playing ({(repoState?.liveRun.progressBarText || '00:00').split(' ')[0]} / 00:50)...
                 </span>
               </>
             ) : (
               <>
                 <Play className="w-3.5 h-3.5" />
-                <span>Run Smart 50s Browser</span>
+                <span>Run Native 50s Player</span>
               </>
             )}
           </button>
@@ -234,12 +323,12 @@ export default function App() {
               <div className="text-xs text-slate-400 font-mono">
                 <span>Target Platform: voe.sx</span>
                 <span className="mx-2 text-slate-600">·</span>
-                <span>Cron Schedule: 0 6 1,16 * * (Every 15 Days)</span>
+                <span>GitHub Repo: {DEFAULT_GITHUB_REPO}</span>
                 <span className="mx-2 text-slate-600">·</span>
-                <span>Smart 50s Post-Buffer + 10+ TS Segment Quota</span>
+                <span>Native Player 00:50 Progress Bar + Bulk Links</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold text-slate-100 tracking-tight text-balance">
-                VOE.SX 60-Day Inactivity Bypass, Rotating Redirect Handler &amp; Decoy Detection System
+                VOE.SX 60-Day Inactivity Bypass, Bulk Links Manager &amp; Native 50s Player Runner
               </h1>
             </div>
 
@@ -252,7 +341,7 @@ export default function App() {
                   activeTab === 'links' ? 'bg-slate-800 text-white' : 'text-slate-400'
                 }`}
               >
-                Links
+                Bulk Links
               </button>
               <button
                 type="button"
@@ -279,7 +368,7 @@ export default function App() {
                   activeTab === 'guide' ? 'bg-slate-800 text-white' : 'text-slate-400'
                 }`}
               >
-                Hinglish Guide
+                GitHub Guide
               </button>
             </div>
           </div>
@@ -294,7 +383,7 @@ export default function App() {
                     {repoState.parsedLinks.length}
                   </span>
                   <span className="text-xs font-mono text-emerald-400">
-                    {repoState.parsedLinks.length === 0 ? 'Add Your Real Link' : 'Auto /e/ Normalized'}
+                    Bulk /e/ Ready
                   </span>
                 </div>
               </div>
@@ -324,13 +413,13 @@ export default function App() {
               </div>
 
               <div className="p-4 bg-slate-900/50 border border-slate-800 rounded-xl">
-                <div className="text-xs text-slate-400">GitHub Push Readiness</div>
+                <div className="text-xs text-slate-400">GitHub Pages &amp; Action Sync</div>
                 <div className="mt-1.5 flex items-baseline justify-between">
                   <span className="text-2xl font-bold font-mono tabular-nums text-emerald-400">
-                    100%
+                    READY
                   </span>
                   <span className="text-xs font-mono text-slate-400">
-                    All 5 Spec Files On Disk
+                    santeam-55.github.io
                   </span>
                 </div>
               </div>
@@ -350,7 +439,7 @@ export default function App() {
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>01. Manage links.txt</span>
+            <span>01. Bulk Links Manager (links.txt)</span>
           </button>
           <button
             type="button"
@@ -362,7 +451,7 @@ export default function App() {
             }`}
           >
             <Shield className="w-3.5 h-3.5" />
-            <span>02. Smart 50s Chromium Runner &amp; Log</span>
+            <span>02. Native 50s Player Runner &amp; Log</span>
           </button>
           <button
             type="button"
@@ -374,7 +463,7 @@ export default function App() {
             }`}
           >
             <FileCode2 className="w-3.5 h-3.5" />
-            <span>03. View All 5 Repository Files</span>
+            <span>03. View All Repository Files</span>
           </button>
           <button
             type="button"
@@ -386,14 +475,14 @@ export default function App() {
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" />
-            <span>04. Hindi / Hinglish Control Guide</span>
+            <span>04. GitHub Panel URL &amp; Control Guide</span>
           </button>
         </div>
 
         {/* Active View Content */}
         {loading ? (
           <div className="p-12 bg-slate-900/40 border border-slate-800 rounded-xl text-center text-sm text-slate-400">
-            Loading voe-keeper repository files from disk...
+            Loading voe-keeper repository files...
           </div>
         ) : error ? (
           <div className="p-8 bg-rose-950/30 border border-rose-800 rounded-xl text-sm text-rose-300">
@@ -413,6 +502,7 @@ export default function App() {
                   onRemoveLink={handleRemoveLink}
                   onSaveRawContent={handleSaveRawLinks}
                   isRunningReal={isRunningReal}
+                  isGitHubPagesMode={isGitHubPagesMode}
                 />
               )}
               {activeTab === 'audit' && (
@@ -434,9 +524,11 @@ export default function App() {
       {/* Quiet Footer */}
       <footer className="border-t border-slate-900 py-5 px-6 text-xs text-slate-500">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>voe-keeper — Standalone GitHub Actions Automation for voe.sx</span>
+          <span>
+            voe-keeper — GitHub Pages Panel: https://santeam-55.github.io/Voe-link-arise/
+          </span>
           <span className="font-mono">
-            Files synced in workspace root: links.txt · requirements.txt · voe_bot.py · .github/workflows/voe_keepalive.yml · README.md
+            Repo: https://github.com/SANteam-55/Voe-link-arise
           </span>
         </div>
       </footer>

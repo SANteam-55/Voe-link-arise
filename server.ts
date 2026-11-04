@@ -6,7 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import {
   parseLinksTxt,
   parseLastRunLog,
-  normalizeVoeUrl,
+  extractBulkVoeUrls,
   serializeLinksTxt,
 } from './src/utils/voeRules.ts';
 import {
@@ -36,7 +36,7 @@ const REQUIRED_REPO_FILES = [
     id: 'bot',
     path: 'voe_bot.py',
     title: 'voe_bot.py',
-    role: 'Main Python Automation Bot (Redirect Handler, Xvfb Stealth, 40s Loop & Decoy Trap Detector)',
+    role: 'Main Python Automation Bot (Redirect Handler, Xvfb Stealth, 50s Native Player Loop & Decoy Trap Detector)',
     specSection: 'Section 4.3 & 5',
   },
   {
@@ -57,7 +57,7 @@ const REQUIRED_REPO_FILES = [
     id: 'log',
     path: 'last_run.log',
     title: 'last_run.log',
-    role: 'Per-Run Verification Audit Log (Created/Updated After Real 40s Chromium Execution)',
+    role: 'Per-Run Verification Audit Log (Created/Updated After Real 50s Chromium Execution)',
     specSection: 'Section 1 & 5.8',
   },
 ];
@@ -108,12 +108,12 @@ async function startServer() {
     }
   });
 
-  // GET /api/repo/run-progress — returns real-time progress of the 40s Chromium runner
+  // GET /api/repo/run-progress — returns real-time progress of the 50s Chromium runner
   app.get('/api/repo/run-progress', (_req, res) => {
     res.json(getLiveRunProgress());
   });
 
-  // POST /api/repo/links — updates /links.txt directly on disk
+  // POST /api/repo/links — updates /links.txt directly on disk (supports single or bulk multi-line addUrl)
   app.post('/api/repo/links', (req, res) => {
     try {
       const { rawContent, addUrl, removeNormalizedUrl } = req.body as {
@@ -132,19 +132,25 @@ async function startServer() {
       if (typeof rawContent === 'string') {
         nextContent = rawContent;
       } else if (typeof addUrl === 'string') {
-        const normalized = normalizeVoeUrl(addUrl);
-        if (!normalized) {
+        const bulkExtracted = extractBulkVoeUrls(addUrl);
+        if (bulkExtracted.length === 0) {
           res.status(400).json({
             error:
-              'Invalid voe.sx URL. Please enter a valid link such as https://voe.sx/abc123xyz or https://voe.sx/e/abc123xyz',
+              'Invalid voe.sx URL(s). Please enter valid link(s) such as https://voe.sx/109moqjmxfga (one per line for bulk)',
           });
           return;
         }
         const existingEntries = parseLinksTxt(currentContent);
-        if (!existingEntries.some((e) => e.normalizedUrl === normalized)) {
-          const updatedList = [...existingEntries.map((e) => e.originalUrl), addUrl.trim()];
-          nextContent = serializeLinksTxt(updatedList);
+        const existingNormSet = new Set(existingEntries.map((e) => e.normalizedUrl));
+        const updatedList = [...existingEntries.map((e) => e.originalUrl)];
+
+        for (const item of bulkExtracted) {
+          if (!existingNormSet.has(item.normalizedUrl)) {
+            existingNormSet.add(item.normalizedUrl);
+            updatedList.push(item.originalUrl);
+          }
         }
+        nextContent = serializeLinksTxt(updatedList);
       } else if (typeof removeNormalizedUrl === 'string') {
         const existingEntries = parseLinksTxt(currentContent);
         const filtered = existingEntries
@@ -161,7 +167,7 @@ async function startServer() {
     }
   });
 
-  // POST /api/repo/start-real-run — optionally saves a pending URL to links.txt and starts the REAL 40s Chromium run
+  // POST /api/repo/start-real-run — optionally saves pending single/bulk URLs to links.txt and starts the REAL 50s Chromium run
   app.post('/api/repo/start-real-run', async (req, res) => {
     try {
       const { pendingUrl, proxyUrl } = (req.body || {}) as {
@@ -175,22 +181,25 @@ async function startServer() {
         : '';
 
       if (pendingUrl && pendingUrl.trim()) {
-        const normalized = normalizeVoeUrl(pendingUrl.trim());
-        if (!normalized) {
+        const bulkExtracted = extractBulkVoeUrls(pendingUrl);
+        if (bulkExtracted.length === 0) {
           res.status(400).json({
             error:
-              'Invalid voe.sx link! Please enter a valid URL like https://voe.sx/abc123xyz or https://voe.sx/e/abc123xyz',
+              'Invalid voe.sx link(s)! Please enter valid URL(s) like https://voe.sx/109moqjmxfga',
           });
           return;
         }
         const existingEntries = parseLinksTxt(currentContent);
-        if (!existingEntries.some((e) => e.normalizedUrl === normalized)) {
-          const updatedList = [
-            ...existingEntries.map((e) => e.originalUrl),
-            pendingUrl.trim(),
-          ];
-          fs.writeFileSync(linksPath, serializeLinksTxt(updatedList), 'utf-8');
+        const existingNormSet = new Set(existingEntries.map((e) => e.normalizedUrl));
+        const updatedList = [...existingEntries.map((e) => e.originalUrl)];
+
+        for (const item of bulkExtracted) {
+          if (!existingNormSet.has(item.normalizedUrl)) {
+            existingNormSet.add(item.normalizedUrl);
+            updatedList.push(item.originalUrl);
+          }
         }
+        fs.writeFileSync(linksPath, serializeLinksTxt(updatedList), 'utf-8');
       }
 
       await startRealChromiumRun(__dirname, proxyUrl);

@@ -9,6 +9,7 @@ import {
   calculateExpectedTsSegments,
   checkSmartPlaybackAndSegmentQuota,
   formatProgressBarTime,
+  extractBulkVoeUrls,
 } from './voeRules';
 
 test('normalizeVoeUrl converts standard voe.sx/{id} links into /e/{id} embed format', () => {
@@ -17,6 +18,20 @@ test('normalizeVoeUrl converts standard voe.sx/{id} links into /e/{id} embed for
   assert.equal(normalizeVoeUrl('voe.sx/v3n8r5t2y6u9.html # my movie'), 'https://voe.sx/e/v3n8r5t2y6u9');
   assert.equal(normalizeVoeUrl('# comment line'), null);
   assert.equal(normalizeVoeUrl('   '), null);
+});
+
+test('extractBulkVoeUrls parses multiple multi-line voe.sx links and deduplicates them', () => {
+  const bulkInput = `
+https://voe.sx/109moqjmxfga
+https://voe.sx/q9p7sghyyluz
+https://voe.sx/4m3c77kadafu
+https://voe.sx/e/109moqjmxfga
+`;
+  const extracted = extractBulkVoeUrls(bulkInput);
+  assert.equal(extracted.length, 3);
+  assert.equal(extracted[0].normalizedUrl, 'https://voe.sx/e/109moqjmxfga');
+  assert.equal(extracted[1].normalizedUrl, 'https://voe.sx/e/q9p7sghyyluz');
+  assert.equal(extracted[2].normalizedUrl, 'https://voe.sx/e/4m3c77kadafu');
 });
 
 test('parseLinksTxt ignores comments and blank lines and deduplicates links', () => {

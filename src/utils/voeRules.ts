@@ -173,6 +173,53 @@ export function extractVideoId(normalizedUrl: string): string {
   return parts[1] || normalizedUrl;
 }
 
+export interface BulkExtractedLink {
+  originalUrl: string;
+  normalizedUrl: string;
+  videoId: string;
+}
+
+/**
+ * Extracts and normalizes multiple voe.sx links from a bulk multi-line or
+ * whitespace/comma-separated string, deduplicating by normalized embed URL.
+ */
+export function extractBulkVoeUrls(rawBulkInput: string): BulkExtractedLink[] {
+  const results: BulkExtractedLink[] = [];
+  const seen = new Set<string>();
+
+  const lines = rawBulkInput.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const stripped = rawLine.trim();
+    if (!stripped || stripped.startsWith('#')) {
+      continue;
+    }
+
+    const withoutComment = stripped.includes(' #')
+      ? stripped.slice(0, stripped.indexOf(' #')).trim()
+      : stripped;
+
+    // Support multiple URLs on the same line separated by spaces or commas as well
+    const tokens = withoutComment
+      .split(/[\s,]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    for (const token of tokens) {
+      const normalized = normalizeVoeUrl(token);
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        results.push({
+          originalUrl: token,
+          normalizedUrl: normalized,
+          videoId: extractVideoId(normalized),
+        });
+      }
+    }
+  }
+
+  return results;
+}
+
 /**
  * Parses links.txt content, ignoring blank lines and # comments,
  * deduplicating normalized embed URLs.
