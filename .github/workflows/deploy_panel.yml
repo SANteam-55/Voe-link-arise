@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -17,40 +17,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy-panel:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  deploy-panel:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install dependencies & build VOE-Keeper Web Panel
+      - name: Sync latest repo files into pre-built docs/ panel bundle
         run: |
-          npm install
-          npm run build
-          cp -f links.txt dist/links.txt || true
-          cp -f last_run.log dist/last_run.log || true
-          cp -f voe_bot.py dist/voe_bot.py || true
-          cp -f requirements.txt dist/requirements.txt || true
-          cp -f README.md dist/README.md || true
+          mkdir -p docs
+          cp -f links.txt docs/links.txt || true
+          cp -f last_run.log docs/last_run.log || true
+          cp -f voe_bot.py docs/voe_bot.py || true
+          cp -f requirements.txt docs/requirements.txt || true
+          cp -f README.md docs/README.md || true
+          cp -f docs/index.html docs/404.html || true
+          touch docs/.nojekyll
 
-      - name: Configure GitHub Pages
+      - name: Publish Panel to gh-pages branch (Works with "Deploy from a branch")
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan gh-pages-temp
+          git rm -rf --cached .
+          cp -r docs/. .
+          git add -A
+          git commit -m "chore: deploy VOE-Keeper panel to gh-pages"
+          git branch -M gh-pages
+          git push -f origin gh-pages
+          git checkout -f ${{ github.ref_name }}
+
+      - name: Configure GitHub Pages (Works with "GitHub Actions" source)
         uses: actions/configure-pages@v5
+        continue-on-error: true
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
+        continue-on-error: true
         with:
-          path: './dist'
+          path: './docs'
 
-      - name: Deploy to GitHub Pages
+      - name: Deploy to GitHub Pages environment
         id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true

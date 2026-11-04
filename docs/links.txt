@@ -1,0 +1,11 @@
+# ==============================================================================
+# VOE.SX (voe-keeper) — Video Links Input File
+# ==============================================================================
+# Instructions (Hinglish):
+# - Niche har line par apna asli voe.sx video link dalein:
+#   Example: https://voe.sx/e/your_real_id  ya  https://voe.sx/your_real_id
+# - '#' se shuru hone wali lines comments hain (bot inhe ignore karega).
+# - Blank lines automatically ignore ho jati hain.
+# ==============================================================================
+
+https://voe.sx/e/109moqjmxfga
