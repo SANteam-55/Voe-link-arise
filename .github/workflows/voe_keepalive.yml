@@ -1,0 +1,48 @@
+name: VOE.SX 60-Day Keepalive & Decoy Detector
+
+on:
+  schedule:
+    # Runs automatically at 06:00 UTC on the 1st and 16th of every month (every ~15 days)
+    - cron: '0 6 1,16 * *'
+  workflow_dispatch:
+    # Enables 1-click manual "Run workflow" button inside the GitHub Actions tab
+
+permissions:
+  contents: write
+
+jobs:
+  voe-keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies, Playwright Chromium & Xvfb
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y xvfb
+
+      - name: Execute voe_bot.py inside Xvfb virtual framebuffer (Native 50s Progress Bar)
+        env:
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" python voe_bot.py
+
+      - name: Auto-Keepalive Commit (Update last_run.log & sync panel)
+        run: |
+          cp -f last_run.log docs/last_run.log || true
+          cp -f links.txt docs/links.txt || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add last_run.log docs/last_run.log docs/links.txt || git add last_run.log
+          git commit -m "chore: update voe keepalive log [skip ci]" || true
+          git push

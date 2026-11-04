@@ -1,0 +1,6 @@
+{
+  "name": "VOE Keeper — voe.sx 60-Day Keepalive & Decoy Detection System",
+  "description": "Production-ready standalone GitHub Actions automation repository and control dashboard for voe.sx 60-day inactivity bypass, rotating redirect handling, Xvfb stealth HLS playback, and Big Buck Bunny decoy detection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
